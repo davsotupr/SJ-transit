@@ -1,0 +1,3 @@
+[build]
+  command = "curl -fsSL -o PRITA_GTFS.zip https://docs.pr.gov/files/ATI/DATOS_ABIERTOS/GTFS/PRITA_GTFS.zip"
+  publish = "."
