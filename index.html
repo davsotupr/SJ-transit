@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>San Juan Live 3D</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+<style>
+html,body,#map{margin:0;height:100%}
+body{font-family:"Avenir Next",Avenir,"Segoe UI",sans-serif;color:#10343b}
+#panel{position:absolute;top:calc(10px + env(safe-area-inset-top));left:10px;max-width:290px;background:#fff;border-left:8px solid #00857c;padding:10px 12px;z-index:2;font-size:13px}
+h1{margin:0;font-size:24px}p{margin:4px 0}label{display:block;margin-top:4px}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel">
+<h1>San Juan Live</h1>
+<p id="status">Choose ATI’s schedule file (PRITA_GTFS.zip).</p>
+<input type="file" id="file" accept=".zip">
+<label><input type="checkbox" class="f" value="1" checked> Tren Urbano</label>
+<label><input type="checkbox" class="f" value="3" checked> Buses</label>
+<label><input type="checkbox" class="f" value="4" checked> Ferries</label>
+<p>Vehicles follow the timetable. They are not GPS positions. Not affiliated with or endorsed by ATI.</p>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const map=new maplibregl.Map({container:"map",style:"https://tiles.openfreemap.org/styles/positron",center:[-66.075,18.405],zoom:13,pitch:60,bearing:-20,maxPitch:75});
+map.addControl(new maplibregl.NavigationControl({visualizePitch:true}));
+const ready=new Promise(r=>map.on("load",r));
+const fc=f=>({type:"FeatureCollection",features:f});
+let trips=[],calendar=[],exceptions=[];
+
+const secs=t=>{if(!t)return null;const[h,m,s]=t.split(":").map(Number);return h*3600+m*60+s};
+const metres=(a,b)=>Math.hypot((b[0]-a[0])*105600,(b[1]-a[1])*111000);
+
+async function load(source){
+  try{
+    $("status").textContent="Reading schedule…";
+    const zip=await JSZip.loadAsync(source);
+    const read=async n=>{const f=zip.file(new RegExp("(^|/)"+n+"\\.txt$"))[0];return f?Papa.parse(await f.async("string"),{header:true,skipEmptyLines:true}).data:[]};
+    const [routes,tr,times,stops,shapes,freq,cal,cd]=await Promise.all(["routes","trips","stop_times","stops","shapes","frequencies","calendar","calendar_dates"].map(read));
+    calendar=cal;exceptions=cd;
+    await ready;build(routes,tr,times,stops,shapes,freq);
+  }catch(err){$("status").textContent="Couldn’t read that file. Choose the GTFS zip from ATI. ("+err.message+")"}
+}
+$("file").onchange=e=>load(e.target.files[0]);
+fetch("PRITA_GTFS.zip").then(r=>r.ok?r.blob():null).then(b=>b&&load(b)).catch(()=>{});
+
+function group(rows,key){const m=new Map;for(const r of rows){if(!m.has(r[key]))m.set(r[key],[]);m.get(r[key]).push(r)}return m}
+
+// distance along the shape of the point nearest a stop, never moving backward
+function project(p,line,cum,from){
+  let best=from,score=Infinity;
+  for(let i=1;i<line.length;i++){
+    if(cum[i]<from)continue;
+    const a=line[i-1],b=line[i],x=(b[0]-a[0])*105600,y=(b[1]-a[1])*111000;
+    const f=Math.max(0,Math.min(1,((p[0]-a[0])*105600*x+(p[1]-a[1])*111000*y)/(x*x+y*y||1)));
+    const d=Math.max(from,cum[i-1]+f*(cum[i]-cum[i-1]));
+    const s=metres(p,at(line,cum,d))+.02*(d-from);
+    if(s<score){score=s;best=d}
+  }
+  return best;
+}
+function at(line,cum,d){
+  let lo=1,hi=line.length-1;
+  while(lo<hi){const m=(lo+hi)>>1;cum[m]<d?lo=m+1:hi=m}
+  const a=line[lo-1],b=line[lo],f=Math.max(0,Math.min(1,(d-cum[lo-1])/(cum[lo]-cum[lo-1]||1)));
+  return[a[0]+f*(b[0]-a[0]),a[1]+f*(b[1]-a[1])];
+}
+
+function build(routes,tr,times,stops,shapes,freq){
+  const R=new Map(routes.map(r=>[r.route_id,r])),P=new Map(stops.map(s=>[s.stop_id,[+s.stop_lon,+s.stop_lat]]));
+  const ST=group(times,"trip_id"),SH=group(shapes,"shape_id"),FQ=group(freq,"trip_id"),geo=new Map,cache=new Map,lines=new Map;
+  trips=[];
+  for(const t of tr){
+    const st=(ST.get(t.trip_id)||[]).sort((a,b)=>a.stop_sequence-b.stop_sequence),r=R.get(t.route_id);
+    if(st.length<2||!r)continue;
+    const ids=st.map(s=>s.stop_id);
+    if(!geo.has(t.shape_id)){
+      const pts=SH.has(t.shape_id)?SH.get(t.shape_id).sort((a,b)=>a.shape_pt_sequence-b.shape_pt_sequence).map(s=>[+s.shape_pt_lon,+s.shape_pt_lat]):null;
+      geo.set(t.shape_id,pts);
+    }
+    const line=geo.get(t.shape_id)||ids.map(i=>P.get(i));
+    const key=t.shape_id+"|"+ids.join();
+    if(!cache.has(key)){
+      const cum=[0];for(let i=1;i<line.length;i++)cum.push(cum[i-1]+metres(line[i-1],line[i]));
+      let d=0;cache.set(key,{line,cum,d:ids.map(i=>d=project(P.get(i),line,cum,d))});
+    }
+    const g=cache.get(key),type=r.route_type==="4"?"4":["0","1","2"].includes(r.route_type)?"1":"3";
+    const color=r.route_color?"#"+r.route_color:{1:"#00857c",3:"#d9661f",4:"#2462c2"}[type];
+    lines.set(t.route_id+t.shape_id,{type:"Feature",properties:{color,type},geometry:{type:"LineString",coordinates:line}});
+    const sec=st.map(s=>secs(s.departure_time||s.arrival_time));
+    // fill untimed stops by distance
+    let last=0;
+    for(let i=1;i<sec.length;i++)if(sec[i]!==null){
+      for(let j=last+1;j<i;j++)sec[j]=sec[last]+(sec[i]-sec[last])*(g.d[j]-g.d[last])/(g.d[i]-g.d[last]||1);
+      last=i;
+    }
+    if(sec[0]===null||sec[last]===null||!last)continue;
+    const base={...g,sec:sec.slice(0,last+1),service:t.service_id,type,color,name:(r.route_short_name||r.route_long_name)+" "+(t.trip_headsign||"")};
+    const f=FQ.get(t.trip_id);
+    if(!f)trips.push(base);
+    else for(const w of f)for(let s=secs(w.start_time);s<secs(w.end_time);s+=+w.headway_secs)
+      trips.push({...base,sec:base.sec.map(x=>x-base.sec[0]+s)});
+  }
+  draw([...lines.values()],stops);
+}
+
+function draw(lines,stops){
+  if(!map.getSource("lines")){
+    map.addLayer({id:"bld",type:"fill-extrusion",source:"openmaptiles","source-layer":"building",minzoom:13,paint:{"fill-extrusion-color":"#d5d9d8","fill-extrusion-height":["coalesce",["get","render_height"],6],"fill-extrusion-opacity":.75}});
+    for(const id of ["lines","stops","cars"])map.addSource(id,{type:"geojson",data:fc([])});
+    map.addLayer({id:"lines",type:"line",source:"lines",paint:{"line-color":["get","color"],"line-width":["match",["get","type"],"1",6,2]}});
+    map.addLayer({id:"stops",type:"circle",source:"stops",minzoom:14,paint:{"circle-radius":3,"circle-color":"#fff","circle-stroke-width":1}});
+    map.addLayer({id:"cars",type:"fill-extrusion",source:"cars",paint:{"fill-extrusion-color":["get","color"],"fill-extrusion-base":["get","base"],"fill-extrusion-height":["get","top"]}});
+    map.on("click","cars",e=>new maplibregl.Popup().setLngLat(e.lngLat).setText(e.features[0].properties.name).addTo(map));
+    setInterval(tick,250);
+  }
+  map.getSource("lines").setData(fc(lines));
+  map.getSource("stops").setData(fc(stops.map(s=>({type:"Feature",geometry:{type:"Point",coordinates:[+s.stop_lon,+s.stop_lat]}}))));
+}
+
+// Puerto Rico is UTC-4 all year
+function day(offset){
+  const d=new Date(Date.now()-4*36e5-offset*864e5);
+  const date=d.toISOString().slice(0,10).replace(/-/g,""),week=["sunday","monday","tuesday","wednesday","thursday","friday","saturday"][d.getUTCDay()];
+  const on=new Set(calendar.filter(c=>c[week]==="1"&&c.start_date<=date&&date<=c.end_date).map(c=>c.service_id));
+  for(const x of exceptions)if(x.date===date)x.exception_type==="1"?on.add(x.service_id):on.delete(x.service_id);
+  return{on,t:(d.getTime()%864e5)/1000+offset*86400};
+}
+
+// one box: centre, unit heading (metres), length, width
+function box(c,u,len,wid,base,top,props){
+  const pt=(a,b)=>[c[0]+(u[0]*a-u[1]*b)/105600,c[1]+(u[1]*a+u[0]*b)/111000];
+  const l=len/2,w=wid/2;
+  return{type:"Feature",properties:{...props,base,top},geometry:{type:"Polygon",coordinates:[[pt(-l,-w),pt(l,-w),pt(l,w),pt(-l,w),pt(-l,-w)]]}};
+}
+
+function tick(){
+  const shown=new Set([...document.querySelectorAll(".f:checked")].map(x=>x.value)),out=[];
+  // grow vehicles when zoomed out so they stay visible
+  const k=Math.max(1,2**(16-map.getZoom()));
+  let n=0;
+  for(const {on,t} of [day(0),day(1)])for(const v of trips){
+    const s=v.sec,end=s.length-1;
+    if(!on.has(v.service)||!shown.has(v.type)||t<s[0]||t>s[end])continue;
+    let i=1;while(i<end&&s[i]<t)i++;
+    const d=v.d[i-1]+(v.d[i]-v.d[i-1])*(t-s[i-1])/(s[i]-s[i-1]||1);
+    const cars=v.type==="1"?3:1,len=(v.type==="1"?22:v.type==="4"?28:12)*k,wid=(v.type==="4"?9:3.2)*k;
+    n++;
+    for(let c=0;c<cars;c++){
+      const m=d-(c-(cars-1)/2)*(len+2*k);
+      const a=at(v.line,v.cum,m-5),b=at(v.line,v.cum,m+5),h=metres(a,b)||1;
+      const u=[(b[0]-a[0])*105600/h,(b[1]-a[1])*111000/h],p=at(v.line,v.cum,m),props={color:v.color,name:v.name};
+      out.push(box(p,u,len,wid,k,3*k,props),
+        box(p,u,len*.96,wid*1.04,3*k,4*k,{...props,color:"#183238"}),  // windows
+        box(p,u,len,wid,4*k,4.6*k,{...props,color:"#f4f6f6"}));        // roof
+    }
+  }
+  map.getSource("cars").setData(fc(out));
+  $("status").textContent=n?n+" vehicles scheduled right now.":"No trips scheduled right now. Check that the file is current.";
+}
+</script>
+</body>
+</html>
