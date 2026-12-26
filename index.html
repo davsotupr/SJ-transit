@@ -212,7 +212,7 @@ function startRide({ride:id,name}){
 $("stop").onclick=()=>{map.stop();map.easeTo({...ride.back,duration:1200});ride=null;$("stop").hidden=true};
 function follow(p,u){
   if(!ride.first&&Date.now()<ride.settle)return; // let the zoom-in finish
-  map.easeTo({center:p,zoom:19.5,pitch:60,bearing:Math.atan2(u[0],u[1])*180/Math.PI,duration:ride.first?1500:260,easing:x=>x});
+  map.easeTo({center:p,zoom:22,pitch:60,bearing:Math.atan2(u[0],u[1])*180/Math.PI,duration:ride.first?1500:260,easing:x=>x});
   ride.first=false;
 }
 
