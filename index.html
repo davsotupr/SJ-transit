@@ -18,6 +18,7 @@ h1{margin:0;font-size:24px}p{margin:4px 0}label{display:block;margin-top:4px}
 </head>
 <body>
 <div id="map"></div>
+<button id="stop" hidden style="position:absolute;bottom:calc(40px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:3;padding:10px 16px;white-space:nowrap">Stop Ride Along</button>
 <div id="panel">
 <h1>San Juan Live</h1>
 <p id="status">Choose one or more GTFS zip files.</p>
@@ -154,7 +155,10 @@ function draw(lines,stops){
     map.addLayer({id:"lines",type:"line",source:"lines",paint:{"line-color":["get","color"],"line-width":["match",["get","type"],"1",6,2]}});
     map.addLayer({id:"stops",type:"circle",source:"stops",minzoom:14,paint:{"circle-radius":3,"circle-color":"#fff","circle-stroke-width":1}});
     map.addLayer({id:"cars",type:"fill-extrusion",source:"cars",paint:{"fill-extrusion-color":["get","color"],"fill-extrusion-base":["get","base"],"fill-extrusion-height":["get","top"]}});
-    map.on("click","cars",e=>new maplibregl.Popup().setLngLat(e.lngLat).setText(e.features[0].properties.name).addTo(map));
+    const tip=new maplibregl.Popup({closeButton:false,closeOnClick:false,offset:12});
+    map.on("mousemove","cars",e=>{map.getCanvas().style.cursor="pointer";tip.setLngLat(e.lngLat).setText(e.features[0].properties.name).addTo(map)});
+    map.on("mouseleave","cars",()=>{map.getCanvas().style.cursor="";tip.remove()});
+    map.on("click","cars",e=>{tip.remove();startRide(e.features[0].properties)});
     setInterval(tick,250);
   }
   map.getSource("lines").setData(fc(lines));
@@ -197,6 +201,21 @@ function box(c,u,len,wid,base,top,props){
   return{type:"Feature",properties:{...props,base,top},geometry:{type:"Polygon",coordinates:[[pt(-l,-w),pt(l,-w),pt(l,w),pt(-l,w),pt(-l,-w)]]}};
 }
 
+let ride=null,seq=0;
+function startRide({ride:id,name}){
+  // remember the view only when not already riding
+  const back=ride?ride.back:{center:map.getCenter(),zoom:map.getZoom(),pitch:map.getPitch(),bearing:map.getBearing()};
+  ride={id,name,back,settle:Date.now()+1500,first:true};
+  $("stop").hidden=false;
+  tick();
+}
+$("stop").onclick=()=>{map.stop();map.easeTo({...ride.back,duration:1200});ride=null;$("stop").hidden=true};
+function follow(p,u){
+  if(!ride.first&&Date.now()<ride.settle)return; // let the zoom-in finish
+  map.easeTo({center:p,zoom:18,pitch:70,bearing:Math.atan2(u[0],u[1])*180/Math.PI,duration:ride.first?1500:260,easing:x=>x});
+  ride.first=false;
+}
+
 function tick(){
   const shown=new Set([...document.querySelectorAll(".f:checked")].map(x=>x.value)),out=[];
   // grow vehicles when zoomed out so they stay visible
@@ -209,10 +228,16 @@ function tick(){
     const d=v.d[i-1]+(v.d[i]-v.d[i-1])*(t-s[i-1])/(s[i]-s[i-1]||1);
     const cars=v.type==="1"?3:1,len=(v.type==="1"?22:v.type==="4"?28:12)*k,wid=(v.type==="4"?9:3.2)*k;
     n++;
+    const id=(v.uid??=++seq)+(t>=86400?"y":"");
+    if(ride&&ride.id===id){
+      const a=at(v.line,v.cum,d-8),b=at(v.line,v.cum,d+8),h=metres(a,b)||1;
+      follow(at(v.line,v.cum,d),[(b[0]-a[0])*105600/h,(b[1]-a[1])*111000/h]);
+      ride.seen=Date.now();
+    }
     for(let c=0;c<cars;c++){
       const m=d-(c-(cars-1)/2)*(len+2*k);
       const a=at(v.line,v.cum,m-5),b=at(v.line,v.cum,m+5),h=metres(a,b)||1;
-      const u=[(b[0]-a[0])*105600/h,(b[1]-a[1])*111000/h],p=at(v.line,v.cum,m),props={color:v.color,name:v.name};
+      const u=[(b[0]-a[0])*105600/h,(b[1]-a[1])*111000/h],p=at(v.line,v.cum,m),props={color:v.color,name:v.name,ride:id};
       out.push(box(p,u,len,wid,k,3*k,props),
         box(p,u,len*.96,wid*1.04,3*k,4*k,{...props,color:"#183238"}),  // windows
         box(p,u,len,wid,4*k,4.6*k,{...props,color:"#f4f6f6"}));        // roof
@@ -220,6 +245,7 @@ function tick(){
   }
   map.getSource("cars").setData(fc(out));
   $("status").textContent=n?n+" vehicles scheduled at this time.":"No trips scheduled at this time.";
+  if(ride)$("status").textContent=Date.now()-ride.seen<1000?"Riding: "+ride.name:"This trip has ended or is hidden.";
 }
 </script>
 </body>
