@@ -36,6 +36,14 @@ const $=id=>document.getElementById(id);
 const map=new maplibregl.Map({container:"map",style:"https://tiles.openfreemap.org/styles/positron",center:[-66.075,18.405],zoom:13,pitch:60,bearing:-20,maxPitch:75});
 map.addControl(new maplibregl.NavigationControl({visualizePitch:true}));
 const ready=new Promise(r=>map.on("load",r));
+// parks, protected areas, forest and wetland in solid green
+ready.then(()=>{
+  const under=map.getLayer("water")?"water":undefined;
+  const green=(id,layer,color,filter)=>map.addLayer({id,type:"fill",source:"openmaptiles","source-layer":layer,...(filter&&{filter}),paint:{"fill-color":color,"fill-opacity":1}},under);
+  green("g-cover","landcover","#9fce8a",["in",["get","class"],["literal",["wood","grass","wetland"]]]);
+  green("g-use","landuse","#9fce8a",["in",["get","class"],["literal",["cemetery","pitch"]]]);
+  green("g-park","park","#6fb36a");
+});
 const fc=f=>({type:"FeatureCollection",features:f});
 let trips=[],calendar=[],exceptions=[];
 
@@ -60,7 +68,7 @@ async function read(source,feed){
 async function load(list){
   $("status").textContent="Reading schedules…";
   const failed=[];
-  for(const [feed,source] of list)try{await read(await source,feed)}catch(e){failed.push(feed)}
+  for(const [feed,source] of list)try{await read(await source,feed)}catch(e){failed.push(feed+" ("+(e&&e.message||e)+")")}
   await ready;
   const all=NAMES.map((n,i)=>Object.values(store).flatMap(d=>d[i]));
   calendar=all[6];exceptions=all[7];
@@ -71,12 +79,12 @@ async function load(list){
     box.onchange=()=>{box.checked?hidden.delete(feed):hidden.add(feed);map.setFilter("lines",["!",["in",["get","feed"],["literal",[...hidden]]]])};
     label.append(box," "+feed);return label;
   }));
-  $("failed").textContent=failed.length?"Couldn’t read: "+failed.join(", "):"";
+  $("failed").textContent=failed.length?"Couldn’t read: "+failed.join("; "):"";
 }
 $("file").onchange=e=>load([...e.target.files].map(f=>[f.name.replace(/\.zip$/i,""),f]));
 fetch("feeds.txt").then(r=>r.ok?r.text():"").then(t=>{
   const names=t.split("\n").map(x=>x.trim()).filter(x=>/\.zip$/i.test(x));
-  if(names.length)load(names.map(n=>[n.slice(0,-4),fetch("feeds/"+encodeURIComponent(n)).then(r=>{if(!r.ok)throw 0;return r.blob()})]));
+  if(names.length)load(names.map(n=>[n.slice(0,-4),fetch("feeds/"+encodeURIComponent(n)).then(r=>{if(!r.ok)throw new Error("download failed, HTTP "+r.status);return r.blob()})]));
 });
 
 function group(rows,key){const m=new Map;for(const r of rows){if(!m.has(r[key]))m.set(r[key],[]);m.get(r[key]).push(r)}return m}
