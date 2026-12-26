@@ -36,13 +36,13 @@ const $=id=>document.getElementById(id);
 const map=new maplibregl.Map({container:"map",style:"https://tiles.openfreemap.org/styles/positron",center:[-66.075,18.405],zoom:13,pitch:60,bearing:-20,maxPitch:75});
 map.addControl(new maplibregl.NavigationControl({visualizePitch:true}));
 const ready=new Promise(r=>map.on("load",r));
-// parks, protected areas, forest and wetland in solid green
+// parks, protected areas, forest and wetland in pale and mint green
 ready.then(()=>{
   const under=map.getLayer("water")?"water":undefined;
   const green=(id,layer,color,filter)=>map.addLayer({id,type:"fill",source:"openmaptiles","source-layer":layer,...(filter&&{filter}),paint:{"fill-color":color,"fill-opacity":1}},under);
-  green("g-cover","landcover","#9fce8a",["in",["get","class"],["literal",["wood","grass","wetland"]]]);
-  green("g-use","landuse","#9fce8a",["in",["get","class"],["literal",["cemetery","pitch"]]]);
-  green("g-park","park","#6fb36a");
+  green("g-cover","landcover","#d3f0c8",["in",["get","class"],["literal",["wood","grass","wetland"]]]);
+  green("g-use","landuse","#d3f0c8",["in",["get","class"],["literal",["cemetery","pitch"]]]);
+  green("g-park","park","#a6e8c4");
 });
 const fc=f=>({type:"FeatureCollection",features:f});
 let trips=[],calendar=[],exceptions=[];
