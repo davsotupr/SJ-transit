@@ -11,7 +11,7 @@
 <style>
 html,body,#map{margin:0;height:100%}
 body{font-family:"Avenir Next",Avenir,"Segoe UI",sans-serif;color:#10343b}
-#panel{position:absolute;top:calc(10px + env(safe-area-inset-top));left:10px;max-width:290px;background:#fff;border-left:8px solid #00857c;padding:10px 12px;z-index:2;font-size:13px}
+#panel{max-height:65%;overflow:auto;position:absolute;top:calc(10px + env(safe-area-inset-top));left:10px;max-width:290px;background:#fff;border-left:8px solid #00857c;padding:10px 12px;z-index:2;font-size:13px}
 h1{margin:0;font-size:24px}p{margin:4px 0}label{display:block;margin-top:4px}
 </style>
 </head>
@@ -19,8 +19,9 @@ h1{margin:0;font-size:24px}p{margin:4px 0}label{display:block;margin-top:4px}
 <div id="map"></div>
 <div id="panel">
 <h1>San Juan Live</h1>
-<p id="status">Choose ATI’s schedule file (PRITA_GTFS.zip).</p>
-<input type="file" id="file" accept=".zip">
+<p id="status">Choose one or more GTFS zip files.</p>
+<input type="file" id="file" accept=".zip" multiple>
+<div id="feeds"></div><p id="failed"></p>
 <label><input type="checkbox" class="f" value="1" checked> Tren Urbano</label>
 <label><input type="checkbox" class="f" value="3" checked> Buses</label>
 <label><input type="checkbox" class="f" value="4" checked> Ferries</label>
@@ -37,18 +38,42 @@ let trips=[],calendar=[],exceptions=[];
 const secs=t=>{if(!t)return null;const[h,m,s]=t.split(":").map(Number);return h*3600+m*60+s};
 const metres=(a,b)=>Math.hypot((b[0]-a[0])*105600,(b[1]-a[1])*111000);
 
-async function load(source){
-  try{
-    $("status").textContent="Reading schedule…";
-    const zip=await JSZip.loadAsync(source);
-    const read=async n=>{const f=zip.file(new RegExp("(^|/)"+n+"\\.txt$"))[0];return f?Papa.parse(await f.async("string"),{header:true,skipEmptyLines:true}).data:[]};
-    const [routes,tr,times,stops,shapes,freq,cal,cd]=await Promise.all(["routes","trips","stop_times","stops","shapes","frequencies","calendar","calendar_dates"].map(read));
-    calendar=cal;exceptions=cd;
-    await ready;build(routes,tr,times,stops,shapes,freq);
-  }catch(err){$("status").textContent="Couldn’t read that file. Choose the GTFS zip from ATI. ("+err.message+")"}
+const NAMES=["routes","trips","stop_times","stops","shapes","frequencies","calendar","calendar_dates"];
+const IDS=["route_id","trip_id","stop_id","shape_id","service_id"];
+const store={},hidden=new Set;
+async function read(source,feed){
+  const zip=await JSZip.loadAsync(source);
+  const data=await Promise.all(NAMES.map(async n=>{
+    const f=zip.file(new RegExp("(^|/)"+n+"\\.txt$"))[0];
+    const rows=f?Papa.parse(await f.async("string"),{header:true,skipEmptyLines:true,transformHeader:h=>h.trim()}).data:[];
+    // prefix ids so two systems never collide
+    for(const r of rows)for(const k of IDS)if(r[k])r[k]=feed+":"+r[k];
+    return rows;
+  }));
+  if(!data[1].length||!data[2].length)throw new Error("no trips inside");
+  store[feed]=data;
 }
-$("file").onchange=e=>load(e.target.files[0]);
-fetch("PRITA_GTFS.zip").then(r=>r.ok?r.blob():null).then(b=>b&&load(b)).catch(()=>{});
+async function load(list){
+  $("status").textContent="Reading schedules…";
+  const failed=[];
+  for(const [feed,source] of list)try{await read(await source,feed)}catch(e){failed.push(feed)}
+  await ready;
+  const all=NAMES.map((n,i)=>Object.values(store).flatMap(d=>d[i]));
+  calendar=all[6];exceptions=all[7];
+  build(...all.slice(0,6));
+  $("feeds").replaceChildren(...Object.keys(store).map(feed=>{
+    const label=document.createElement("label"),box=document.createElement("input");
+    box.type="checkbox";box.checked=!hidden.has(feed);
+    box.onchange=()=>{box.checked?hidden.delete(feed):hidden.add(feed);map.setFilter("lines",["!",["in",["get","feed"],["literal",[...hidden]]]])};
+    label.append(box," "+feed);return label;
+  }));
+  $("failed").textContent=failed.length?"Couldn’t read: "+failed.join(", "):"";
+}
+$("file").onchange=e=>load([...e.target.files].map(f=>[f.name.replace(/\.zip$/i,""),f]));
+fetch("feeds.txt").then(r=>r.ok?r.text():"").then(t=>{
+  const names=t.split("\n").map(x=>x.trim()).filter(x=>/\.zip$/i.test(x));
+  if(names.length)load(names.map(n=>[n.slice(0,-4),fetch("feeds/"+encodeURIComponent(n)).then(r=>{if(!r.ok)throw 0;return r.blob()})]));
+});
 
 function group(rows,key){const m=new Map;for(const r of rows){if(!m.has(r[key]))m.set(r[key],[]);m.get(r[key]).push(r)}return m}
 
@@ -92,7 +117,7 @@ function build(routes,tr,times,stops,shapes,freq){
     }
     const g=cache.get(key),type=r.route_type==="4"?"4":["0","1","2"].includes(r.route_type)?"1":"3";
     const color=r.route_color?"#"+r.route_color:{1:"#00857c",3:"#d9661f",4:"#2462c2"}[type];
-    lines.set(t.route_id+t.shape_id,{type:"Feature",properties:{color,type},geometry:{type:"LineString",coordinates:line}});
+    lines.set(t.route_id+t.shape_id,{type:"Feature",properties:{color,type,feed:t.route_id.split(":")[0]},geometry:{type:"LineString",coordinates:line}});
     const sec=st.map(s=>secs(s.departure_time||s.arrival_time));
     // fill untimed stops by distance
     let last=0;
@@ -101,7 +126,7 @@ function build(routes,tr,times,stops,shapes,freq){
       last=i;
     }
     if(sec[0]===null||sec[last]===null||!last)continue;
-    const base={...g,sec:sec.slice(0,last+1),service:t.service_id,type,color,name:(r.route_short_name||r.route_long_name)+" "+(t.trip_headsign||"")};
+    const base={...g,feed:t.route_id.split(":")[0],sec:sec.slice(0,last+1),service:t.service_id,type,color,name:(r.route_short_name||r.route_long_name)+" "+(t.trip_headsign||"")};
     const f=FQ.get(t.trip_id);
     if(!f)trips.push(base);
     else for(const w of f)for(let s=secs(w.start_time);s<secs(w.end_time);s+=+w.headway_secs)
@@ -147,7 +172,7 @@ function tick(){
   let n=0;
   for(const {on,t} of [day(0),day(1)])for(const v of trips){
     const s=v.sec,end=s.length-1;
-    if(!on.has(v.service)||!shown.has(v.type)||t<s[0]||t>s[end])continue;
+    if(!on.has(v.service)||!shown.has(v.type)||hidden.has(v.feed)||t<s[0]||t>s[end])continue;
     let i=1;while(i<end&&s[i]<t)i++;
     const d=v.d[i-1]+(v.d[i]-v.d[i-1])*(t-s[i-1])/(s[i]-s[i-1]||1);
     const cars=v.type==="1"?3:1,len=(v.type==="1"?22:v.type==="4"?28:12)*k,wid=(v.type==="4"?9:3.2)*k;
