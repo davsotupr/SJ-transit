@@ -11,6 +11,7 @@
 <style>
 html,body,#map{margin:0;height:100%}
 body{font-family:"Avenir Next",Avenir,"Segoe UI",sans-serif;color:#10343b}
+button[aria-pressed=true]{background:#00857c;color:#fff}#days button{padding:4px;margin:2px 1px}
 #panel{max-height:65%;overflow:auto;position:absolute;top:calc(10px + env(safe-area-inset-top));left:10px;max-width:290px;background:#fff;border-left:8px solid #00857c;padding:10px 12px;z-index:2;font-size:13px}
 h1{margin:0;font-size:24px}p{margin:4px 0}label{display:block;margin-top:4px}
 </style>
@@ -21,6 +22,9 @@ h1{margin:0;font-size:24px}p{margin:4px 0}label{display:block;margin-top:4px}
 <h1>San Juan Live</h1>
 <p id="status">Choose one or more GTFS zip files.</p>
 <input type="file" id="file" accept=".zip" multiple>
+<div id="days"></div>
+<input type="range" id="time" min="0" max="1439" style="width:100%" aria-label="Time of day">
+<p><b id="clock"></b> <button id="now">Now</button></p>
 <div id="feeds"></div><p id="failed"></p>
 <label><input type="checkbox" class="f" value="1" checked> Tren Urbano</label>
 <label><input type="checkbox" class="f" value="3" checked> Buses</label>
@@ -149,14 +153,34 @@ function draw(lines,stops){
   map.getSource("stops").setData(fc(stops.map(s=>({type:"Feature",geometry:{type:"Point",coordinates:[+s.stop_lon,+s.stop_lat]}}))));
 }
 
-// Puerto Rico is UTC-4 all year
+// Puerto Rico is UTC-4 all year. null means follow the real day or time.
+let pickDay=null,pickMin=null;
+const WEEK=["sunday","monday","tuesday","wednesday","thursday","friday","saturday"];
 function day(offset){
-  const d=new Date(Date.now()-4*36e5-offset*864e5);
-  const date=d.toISOString().slice(0,10).replace(/-/g,""),week=["sunday","monday","tuesday","wednesday","thursday","friday","saturday"][d.getUTCDay()];
+  const now=Date.now()-4*36e5,today=new Date(now).getUTCDay();
+  const ahead=pickDay===null?0:(pickDay-today+7)%7; // next date with that weekday
+  const d=new Date(now+(ahead-offset)*864e5);
+  const date=d.toISOString().slice(0,10).replace(/-/g,""),week=WEEK[d.getUTCDay()];
   const on=new Set(calendar.filter(c=>c[week]==="1"&&c.start_date<=date&&date<=c.end_date).map(c=>c.service_id));
   for(const x of exceptions)if(x.date===date)x.exception_type==="1"?on.add(x.service_id):on.delete(x.service_id);
-  return{on,t:(d.getTime()%864e5)/1000+offset*86400};
+  const sec=pickMin===null?(now%864e5)/1000:pickMin*60;
+  return{on,t:sec+offset*86400};
 }
+
+function controls(){
+  const now=new Date(Date.now()-4*36e5),shown=pickDay??now.getUTCDay();
+  const min=pickMin??now.getUTCHours()*60+now.getUTCMinutes();
+  $("time").value=min;
+  $("clock").textContent=WEEK[shown].replace(/./,c=>c.toUpperCase())+" "+((Math.floor(min/60)+11)%12+1)+":"+String(min%60).padStart(2,"0")+(min<720?" am":" pm")+(pickDay===null&&pickMin===null?" (now)":"");
+  [...$("days").children].forEach((b,i)=>b.setAttribute("aria-pressed",i===shown));
+}
+WEEK.forEach((w,i)=>{
+  const b=document.createElement("button");b.textContent=w[0].toUpperCase()+w.slice(1,3);
+  b.onclick=()=>{pickDay=i;controls()};$("days").append(b);
+});
+$("time").oninput=()=>{pickMin=+$("time").value;controls()};
+$("now").onclick=()=>{pickDay=pickMin=null;controls()};
+controls();setInterval(controls,1000);
 
 // one box: centre, unit heading (metres), length, width
 function box(c,u,len,wid,base,top,props){
@@ -187,7 +211,7 @@ function tick(){
     }
   }
   map.getSource("cars").setData(fc(out));
-  $("status").textContent=n?n+" vehicles scheduled right now.":"No trips scheduled right now. Check that the file is current.";
+  $("status").textContent=n?n+" vehicles scheduled at this time.":"No trips scheduled at this time.";
 }
 </script>
 </body>
