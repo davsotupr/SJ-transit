@@ -79,7 +79,7 @@ async function load(list){
   $("feeds").replaceChildren(...Object.keys(store).map(feed=>{
     const label=document.createElement("label"),box=document.createElement("input");
     box.type="checkbox";box.checked=!hidden.has(feed);
-    box.onchange=()=>{box.checked?hidden.delete(feed):hidden.add(feed);map.setFilter("lines",["!",["in",["get","feed"],["literal",[...hidden]]]])};
+    box.onchange=()=>{box.checked?hidden.delete(feed):hidden.add(feed);for(const id of ["lines","stops"])map.setFilter(id,["!",["in",["get","feed"],["literal",[...hidden]]]])};
     label.append(box," "+feed);return label;
   }));
   $("failed").textContent=failed.length?"Couldn’t read: "+failed.join("; "):"";
@@ -114,7 +114,7 @@ function at(line,cum,d){
 
 function build(routes,tr,times,stops,shapes,freq){
   const R=new Map(routes.map(r=>[r.route_id,r])),P=new Map(stops.map(s=>[s.stop_id,[+s.stop_lon,+s.stop_lat]]));
-  const ST=group(times,"trip_id"),SH=group(shapes,"shape_id"),FQ=group(freq,"trip_id"),geo=new Map,cache=new Map,lines=new Map;
+  const ST=group(times,"trip_id"),SH=group(shapes,"shape_id"),FQ=group(freq,"trip_id"),geo=new Map,cache=new Map,lines=new Map,served=new Map;
   trips=[];
   for(const t of tr){
     const st=(ST.get(t.trip_id)||[]).sort((a,b)=>a.stop_sequence-b.stop_sequence),r=R.get(t.route_id);
@@ -133,6 +133,12 @@ function build(routes,tr,times,stops,shapes,freq){
     const g=cache.get(key),type=r.route_type==="4"?"4":["0","1","2"].includes(r.route_type)?"1":"3";
     const color=r.route_color?"#"+r.route_color:{1:"#00857c",3:"#d9661f",4:"#2462c2"}[type];
     lines.set(t.route_id+t.shape_id,{type:"Feature",properties:{color,type,feed:t.route_id.split(":")[0]},geometry:{type:"LineString",coordinates:line}});
+    // route names, not ids, so a schedule loaded twice doesn't create fake transfers
+    for(const i of ids){
+      if(!served.has(i))served.set(i,{routes:new Set,color,metro:false});
+      const x=served.get(i);x.routes.add(r.route_short_name||r.route_long_name||r.route_id);
+      if(type==="1"){x.metro=true;x.color=color}
+    }
     const sec=st.map(s=>secs(s.departure_time||s.arrival_time));
     // fill untimed stops by distance
     let last=0;
@@ -147,7 +153,21 @@ function build(routes,tr,times,stops,shapes,freq){
     else for(const w of f)for(let s=secs(w.start_time);s<secs(w.end_time);s+=+w.headway_secs)
       trips.push({...base,sec:base.sec.map(x=>x-base.sec[0]+s)});
   }
-  draw([...lines.values()],stops);
+  draw([...lines.values()],stopPoints(stops,served));
+}
+
+// a transfer is a place where two or more routes stop within 40 m
+function stopPoints(stops,served){
+  const grid=new Map,pts=stops.filter(s=>served.has(s.stop_id)).map(s=>({c:[+s.stop_lon,+s.stop_lat],id:s.stop_id,...served.get(s.stop_id)}));
+  const cell=c=>[Math.floor(c[0]/.0004),Math.floor(c[1]/.0004)];
+  for(const p of pts){const k=cell(p.c).join();if(!grid.has(k))grid.set(k,[]);grid.get(k).push(p)}
+  return pts.map(p=>{
+    const [x,y]=cell(p.c),routes=new Set(p.routes);
+    for(const dx of [-1,0,1])for(const dy of [-1,0,1])for(const q of grid.get([x+dx,y+dy].join())||[])
+      if(metres(p.c,q.c)<40)q.routes.forEach(n=>routes.add(n));
+    const major=p.metro||routes.size>1;
+    return{type:"Feature",properties:{color:p.color,major,feed:p.id.split(":")[0]},geometry:{type:"Point",coordinates:p.c}};
+  });
 }
 
 function draw(lines,stops){
@@ -155,7 +175,7 @@ function draw(lines,stops){
     map.addLayer({id:"bld",type:"fill-extrusion",source:"openmaptiles","source-layer":"building",minzoom:13,paint:{"fill-extrusion-color":"#d5d9d8","fill-extrusion-height":["coalesce",["get","render_height"],6],"fill-extrusion-opacity":.75}});
     for(const id of ["lines","stops","cars"])map.addSource(id,{type:"geojson",data:fc([])});
     map.addLayer({id:"lines",type:"line",source:"lines",paint:{"line-color":["get","color"],"line-width":["match",["get","type"],"1",6,2]}});
-    map.addLayer({id:"stops",type:"circle",source:"stops",minzoom:14,paint:{"circle-radius":3,"circle-color":"#fff","circle-stroke-width":1}});
+    map.addLayer({id:"stops",type:"circle",source:"stops",minzoom:14,layout:{"circle-sort-key":["case",["get","major"],1,0]},paint:{"circle-radius":4,"circle-color":["case",["get","major"],"#fff",["get","color"]],"circle-stroke-color":["case",["get","major"],"#000","#fff"],"circle-stroke-width":1.5}});
     map.addLayer({id:"cars",type:"fill-extrusion",source:"cars",paint:{"fill-extrusion-color":["get","color"],"fill-extrusion-base":["get","base"],"fill-extrusion-height":["get","top"]}});
     const tip=new maplibregl.Popup({closeButton:false,closeOnClick:false,offset:12});
     map.on("mousemove","cars",e=>{map.getCanvas().style.cursor="pointer";tip.setLngLat(e.lngLat).setText(e.features[0].properties.name).addTo(map)});
@@ -164,7 +184,7 @@ function draw(lines,stops){
     setInterval(tick,250);
   }
   map.getSource("lines").setData(fc(lines));
-  map.getSource("stops").setData(fc(stops.map(s=>({type:"Feature",geometry:{type:"Point",coordinates:[+s.stop_lon,+s.stop_lat]}}))));
+  map.getSource("stops").setData(fc(stops));
 }
 
 // Puerto Rico is UTC-4 all year. null means follow the real day or time.
