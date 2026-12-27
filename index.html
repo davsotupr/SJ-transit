@@ -21,15 +21,17 @@ h1{margin:0;font-size:24px}p{margin:4px 0}label{display:block;margin-top:4px}
 <button id="stop" hidden style="position:absolute;bottom:calc(40px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:3;padding:10px 16px;white-space:nowrap">Stop Ride Along</button>
 <div id="panel">
 <h1>San Juan Live</h1>
-<p id="status">Choose one or more GTFS zip files.</p>
-<input type="file" id="file" accept=".zip" multiple>
+<p id="status">Loading schedules…</p>
 <div id="days"></div>
 <input type="range" id="time" min="0" max="1439" style="width:100%" aria-label="Time of day">
 <p><b id="clock"></b> <button id="now">Now</button></p>
-<div id="feeds"></div><p id="failed"></p>
+<details><summary style="cursor:pointer;padding:8px 0;font-weight:600">Transit services</summary>
 <label><input type="checkbox" class="f" value="1" checked> Tren Urbano</label>
 <label><input type="checkbox" class="f" value="3" checked> Buses</label>
 <label><input type="checkbox" class="f" value="4" checked> Ferries</label>
+<hr>
+<div id="feeds"></div>
+</details><p id="failed"></p>
 <p>Vehicles follow the timetable. They are not GPS positions. Not affiliated with or endorsed by ATI.</p>
 </div>
 <script>
@@ -82,10 +84,10 @@ async function load(list){
   }));
   $("failed").textContent=failed.length?"Couldn’t read: "+failed.join("; "):"";
 }
-$("file").onchange=e=>load([...e.target.files].map(f=>[f.name.replace(/\.zip$/i,""),f]));
 fetch("feeds.txt").then(r=>r.ok?r.text():"").then(t=>{
   const names=t.split("\n").map(x=>x.trim()).filter(x=>/\.zip$/i.test(x));
-  if(names.length)load(names.map(n=>[n.slice(0,-4),fetch("feeds/"+encodeURIComponent(n)).then(r=>{if(!r.ok)throw new Error("download failed, HTTP "+r.status);return r.blob()})]));
+  if(!names.length)$("status").textContent="No schedules found.";
+  else load(names.map(n=>[n.slice(0,-4),fetch("feeds/"+encodeURIComponent(n)).then(r=>{if(!r.ok)throw new Error("download failed, HTTP "+r.status);return r.blob()})]));
 });
 
 function group(rows,key){const m=new Map;for(const r of rows){if(!m.has(r[key]))m.set(r[key],[]);m.get(r[key]).push(r)}return m}
