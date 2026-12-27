@@ -12,13 +12,18 @@
 html,body,#map{margin:0;height:100%}
 body{font-family:"Avenir Next",Avenir,"Segoe UI",sans-serif;color:#10343b}
 button[aria-pressed=true]{background:#00857c;color:#fff}#days button{padding:4px;margin:2px 1px}
+#ridebar{position:absolute;bottom:calc(40px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:3;width:min(340px,94%);background:#fff;padding:6px;border-radius:10px;box-shadow:0 2px 10px #0003;text-align:center}
+#modes{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-bottom:6px}#modes button,#stop{padding:9px}
 #panel{max-height:65%;overflow:auto;position:absolute;top:calc(10px + env(safe-area-inset-top));left:10px;max-width:290px;background:#fff;border-left:8px solid #00857c;padding:10px 12px;z-index:2;font-size:13px}
 h1{margin:0;font-size:24px}p{margin:4px 0}label{display:block;margin-top:4px}
 </style>
 </head>
 <body>
 <div id="map"></div>
-<button id="stop" hidden style="position:absolute;bottom:calc(40px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:3;padding:10px 16px;white-space:nowrap">Stop Ride Along</button>
+<div id="ridebar" hidden>
+<div id="modes" role="group" aria-label="Camera view"></div>
+<button id="stop">Stop Ride Along</button>
+</div>
 <div id="panel">
 <h1>San Juan Live</h1>
 <p id="status">Loading schedules…</p>
@@ -36,7 +41,7 @@ h1{margin:0;font-size:24px}p{margin:4px 0}label{display:block;margin-top:4px}
 </div>
 <script>
 const $=id=>document.getElementById(id);
-const map=new maplibregl.Map({container:"map",style:"https://tiles.openfreemap.org/styles/positron",center:[-66.075,18.405],zoom:13,pitch:60,bearing:-20,maxPitch:75});
+const map=new maplibregl.Map({container:"map",style:"https://tiles.openfreemap.org/styles/positron",center:[-66.075,18.405],zoom:13,pitch:60,bearing:-20,maxPitch:85});
 map.addControl(new maplibregl.NavigationControl({visualizePitch:true}));
 const ready=new Promise(r=>map.on("load",r));
 // parks, protected areas, forest and wetland in pale and mint green
@@ -228,13 +233,30 @@ function startRide({ride:id,name}){
   // remember the view only when not already riding
   const back=ride?ride.back:{center:map.getCenter(),zoom:map.getZoom(),pitch:map.getPitch(),bearing:map.getBearing()};
   ride={id,name,back,settle:Date.now()+1500,first:true};
-  $("stop").hidden=false;
+  $("ridebar").hidden=false;
   tick();
 }
-$("stop").onclick=()=>{map.stop();map.easeTo({...ride.back,duration:1200});ride=null;$("stop").hidden=true};
+$("stop").onclick=()=>{map.stop();map.easeTo({...ride.back,duration:1200});ride=null;$("ridebar").hidden=true};
+let mode="Behind";
+for(const m of ["Behind","Side","Front","Above","Circle","Cab"]){
+  const b=document.createElement("button");b.textContent=m;b.setAttribute("aria-pressed",m===mode);
+  b.onclick=()=>{
+    mode=m;[...$("modes").children].forEach(x=>x.setAttribute("aria-pressed",x===b));
+    map.stop();ride.first=true;ride.settle=Date.now()+900;tick();
+  };
+  $("modes").append(b);
+}
 function follow(p,u){
-  if(!ride.first&&Date.now()<ride.settle)return; // let the zoom-in finish
-  map.easeTo({center:p,zoom:22,pitch:60,bearing:Math.atan2(u[0],u[1])*180/Math.PI,duration:ride.first?1500:260,easing:x=>x});
+  if(!ride.first&&Date.now()<ride.settle)return; // let the camera move finish
+  const h=Math.atan2(u[0],u[1])*180/Math.PI;
+  // [zoom, pitch, turn from the direction of travel]
+  let [zoom,pitch,turn]={Behind:[22,60,0],Side:[20.5,70,90],Front:[21,65,180],Above:[19,0,0],Circle:[20.5,60,(Date.now()/70)%360],Cab:[0,84,0]}[mode];
+  let center=p;
+  if(mode==="Cab"){ // eye about 3 m up, looking 30 m ahead
+    zoom=Math.min(22,Math.log2(1.5*map.getContainer().clientHeight*74300/30));
+    center=[p[0]+u[0]*30/105600,p[1]+u[1]*30/111000];
+  }
+  map.easeTo({center,zoom,pitch,bearing:h+turn,duration:ride.first?900:260,easing:x=>x});
   ride.first=false;
 }
 
@@ -256,7 +278,7 @@ function tick(){
       follow(at(v.line,v.cum,d),[(b[0]-a[0])*105600/h,(b[1]-a[1])*111000/h]);
       ride.seen=Date.now();
     }
-    for(let c=0;c<cars;c++){
+    for(let c=0;c<cars&&!(mode==="Cab"&&ride&&ride.id===id);c++){
       const m=d-(c-(cars-1)/2)*(len+2*k);
       const a=at(v.line,v.cum,m-5),b=at(v.line,v.cum,m+5),h=metres(a,b)||1;
       const u=[(b[0]-a[0])*105600/h,(b[1]-a[1])*111000/h],p=at(v.line,v.cum,m),props={color:v.color,name:v.name,ride:id};
