@@ -23,6 +23,7 @@ h1{margin:0;font-size:24px}p{margin:4px 0}label{display:block;margin-top:4px}
 <div id="map"></div>
 <div id="ridebar" hidden>
 <div id="modes" role="group" aria-label="Camera view"></div>
+<label style="display:flex;gap:8px;align-items:center;margin:0 6px 6px">Zoom <input type="range" id="rz" min="-6" max="2" step="0.1" value="0" style="flex:1"></label>
 <button id="stop">Stop Ride Along</button>
 </div>
 <div id="panel">
@@ -42,7 +43,7 @@ h1{margin:0;font-size:24px}p{margin:4px 0}label{display:block;margin-top:4px}
 </div>
 <script>
 const $=id=>document.getElementById(id);
-const map=new maplibregl.Map({container:"map",style:"https://tiles.openfreemap.org/styles/positron",center:[-66.075,18.405],zoom:13,pitch:60,bearing:-20,maxPitch:85});
+const map=new maplibregl.Map({container:"map",style:"https://tiles.openfreemap.org/styles/positron",center:[-66.075,18.405],zoom:13,pitch:60,bearing:-20,maxPitch:85,maxZoom:24});
 map.addControl(new maplibregl.NavigationControl({visualizePitch:true}));
 const ready=new Promise(r=>map.on("load",r));
 // parks, protected areas, forest and wetland in pale and mint green
@@ -239,29 +240,47 @@ function startRide({ride:id,name}){
   tick();
 }
 $("stop").onclick=()=>{map.stop();map.easeTo({...ride.back,duration:1200});ride=null;$("ridebar").hidden=true;riding(false)};
-let mode="Behind",drag={turn:0,tilt:0},from=null;
-const canvas=map.getCanvas(),gestures=["dragPan","dragRotate","touchZoomRotate","touchPitch"];
+let mode="Behind",drag={turn:0,tilt:0,zoom:0},from=null;
+const canvas=map.getCanvas(),gestures=["dragPan","dragRotate","touchZoomRotate","touchPitch","scrollZoom","doubleClickZoom"];
 // while riding, dragging turns and tilts the view instead of moving the map
 function riding(on){
   for(const g of gestures)map[g][on?"disable":"enable"]();
   canvas.style.touchAction=on?"none":"";
-  drag={turn:0,tilt:0};from=null;
+  drag={turn:0,tilt:0,zoom:0};from=null;fingers.clear();$("rz").value=0;
 }
-canvas.addEventListener("pointerdown",e=>{if(ride&&e.isPrimary&&e.button===0){from=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId)}});
+// slider, scroll wheel and pinch all change the same zoom adjustment
+const fingers=new Map;
+function zoomBy(z){
+  if(!ride||Date.now()<ride.settle)return;
+  const next=Math.max(-6,Math.min(2,drag.zoom+z)),change=next-drag.zoom;
+  drag.zoom=next;$("rz").value=next;
+  map.jumpTo({zoom:map.getZoom()+change});
+}
+$("rz").oninput=()=>zoomBy(+$("rz").value-drag.zoom);
+canvas.addEventListener("wheel",e=>{if(ride){e.preventDefault();zoomBy(-e.deltaY*(e.deltaMode?.05:.003))}},{passive:false});
+const spread=()=>{const[a,b]=[...fingers.values()];return Math.hypot(a[0]-b[0],a[1]-b[1])};
+canvas.addEventListener("pointerdown",e=>{if(!ride||e.button!==0)return;
+  canvas.setPointerCapture(e.pointerId);fingers.set(e.pointerId,[e.clientX,e.clientY]);
+  from=fingers.size===1?[e.clientX,e.clientY]:null; // two fingers pinch, one turns
+});
 canvas.addEventListener("pointermove",e=>{
-  if(!ride||!from||!e.isPrimary||Date.now()<ride.settle)return;
+  if(!ride||!fingers.has(e.pointerId))return;
+  const before=fingers.size===2&&spread();
+  fingers.set(e.pointerId,[e.clientX,e.clientY]);
+  if(before){zoomBy(Math.log2(spread()/before||1));return}
+  if(!from||Date.now()<ride.settle)return;
   const turn=(e.clientX-from[0])*.4,tilt=(from[1]-e.clientY)*.3;
   from=[e.clientX,e.clientY];
   const pitch=Math.max(0,Math.min(85,map.getPitch()+tilt));
   drag.turn+=turn;drag.tilt+=pitch-map.getPitch();
   map.jumpTo({bearing:map.getBearing()+turn,pitch});
 });
-for(const t of ["pointerup","pointercancel"])canvas.addEventListener(t,()=>from=null);
+for(const t of ["pointerup","pointercancel"])canvas.addEventListener(t,e=>{fingers.delete(e.pointerId);from=null});
 for(const m of ["Behind","Side","Front","Above","Circle","Cab"]){
   const b=document.createElement("button");b.textContent=m;b.setAttribute("aria-pressed",m===mode);
   b.onclick=()=>{
     mode=m;[...$("modes").children].forEach(x=>x.setAttribute("aria-pressed",x===b));
-    map.stop();drag={turn:0,tilt:0};ride.first=true;ride.settle=Date.now()+900;tick();
+    map.stop();drag={turn:0,tilt:0,zoom:0};$("rz").value=0;ride.first=true;ride.settle=Date.now()+900;tick();
   };
   $("modes").append(b);
 }
@@ -277,6 +296,7 @@ function follow(p,u){
     const a=(h+turn)*Math.PI/180; // look where the view is turned
     center=[p[0]+Math.sin(a)*30/105600,p[1]+Math.cos(a)*30/111000];
   }
+  zoom=Math.min(24,zoom+drag.zoom);
   map.easeTo({center,zoom,pitch,bearing:h+turn,duration:ride.first?900:260,easing:x=>x});
   ride.first=false;
 }
