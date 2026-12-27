@@ -11,6 +11,7 @@
 <style>
 html,body,#map{margin:0;height:100%}
 body{font-family:"Avenir Next",Avenir,"Segoe UI",sans-serif;color:#10343b}
+button{font:inherit;color:#10343b;background:#f4f6f6;border:1px solid #9bb;border-radius:999px;cursor:pointer}
 button[aria-pressed=true]{background:#00857c;color:#fff}#days button{padding:4px;margin:2px 1px}
 #ridebar{position:absolute;bottom:calc(40px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:3;width:min(340px,94%);background:#fff;padding:6px;border-radius:10px;box-shadow:0 2px 10px #0003;text-align:center}
 #modes{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-bottom:6px}#modes button,#stop{padding:9px}
@@ -234,15 +235,33 @@ function startRide({ride:id,name}){
   const back=ride?ride.back:{center:map.getCenter(),zoom:map.getZoom(),pitch:map.getPitch(),bearing:map.getBearing()};
   ride={id,name,back,settle:Date.now()+1500,first:true};
   $("ridebar").hidden=false;
+  riding(true);
   tick();
 }
-$("stop").onclick=()=>{map.stop();map.easeTo({...ride.back,duration:1200});ride=null;$("ridebar").hidden=true};
-let mode="Behind";
+$("stop").onclick=()=>{map.stop();map.easeTo({...ride.back,duration:1200});ride=null;$("ridebar").hidden=true;riding(false)};
+let mode="Behind",drag={turn:0,tilt:0},from=null;
+const canvas=map.getCanvas(),gestures=["dragPan","dragRotate","touchZoomRotate","touchPitch"];
+// while riding, dragging turns and tilts the view instead of moving the map
+function riding(on){
+  for(const g of gestures)map[g][on?"disable":"enable"]();
+  canvas.style.touchAction=on?"none":"";
+  drag={turn:0,tilt:0};from=null;
+}
+canvas.addEventListener("pointerdown",e=>{if(ride&&e.isPrimary&&e.button===0){from=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId)}});
+canvas.addEventListener("pointermove",e=>{
+  if(!ride||!from||!e.isPrimary||Date.now()<ride.settle)return;
+  const turn=(e.clientX-from[0])*.4,tilt=(from[1]-e.clientY)*.3;
+  from=[e.clientX,e.clientY];
+  const pitch=Math.max(0,Math.min(85,map.getPitch()+tilt));
+  drag.turn+=turn;drag.tilt+=pitch-map.getPitch();
+  map.jumpTo({bearing:map.getBearing()+turn,pitch});
+});
+for(const t of ["pointerup","pointercancel"])canvas.addEventListener(t,()=>from=null);
 for(const m of ["Behind","Side","Front","Above","Circle","Cab"]){
   const b=document.createElement("button");b.textContent=m;b.setAttribute("aria-pressed",m===mode);
   b.onclick=()=>{
     mode=m;[...$("modes").children].forEach(x=>x.setAttribute("aria-pressed",x===b));
-    map.stop();ride.first=true;ride.settle=Date.now()+900;tick();
+    map.stop();drag={turn:0,tilt:0};ride.first=true;ride.settle=Date.now()+900;tick();
   };
   $("modes").append(b);
 }
@@ -252,9 +271,11 @@ function follow(p,u){
   // [zoom, pitch, turn from the direction of travel]
   let [zoom,pitch,turn]={Behind:[22,60,0],Side:[20.5,70,90],Front:[21,65,180],Above:[19,0,0],Circle:[20.5,60,(Date.now()/70)%360],Cab:[0,84,0]}[mode];
   let center=p;
+  turn+=drag.turn;pitch=Math.max(0,Math.min(85,pitch+drag.tilt));
   if(mode==="Cab"){ // eye about 3 m up, looking 30 m ahead
     zoom=Math.min(22,Math.log2(1.5*map.getContainer().clientHeight*74300/30));
-    center=[p[0]+u[0]*30/105600,p[1]+u[1]*30/111000];
+    const a=(h+turn)*Math.PI/180; // look where the view is turned
+    center=[p[0]+Math.sin(a)*30/105600,p[1]+Math.cos(a)*30/111000];
   }
   map.easeTo({center,zoom,pitch,bearing:h+turn,duration:ride.first?900:260,easing:x=>x});
   ride.first=false;
