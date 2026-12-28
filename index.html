@@ -86,7 +86,7 @@ async function load(list){
   $("feeds").replaceChildren(...Object.keys(store).map(feed=>{
     const label=document.createElement("label"),box=document.createElement("input");
     box.type="checkbox";box.checked=!hidden.has(feed);
-    box.onchange=()=>{box.checked?hidden.delete(feed):hidden.add(feed);for(const id of ["lines","stops"])map.setFilter(id,["!",["in",["get","feed"],["literal",[...hidden]]]])};
+    box.onchange=()=>{box.checked?hidden.delete(feed):hidden.add(feed);for(const id of ["lines","stops","track"])map.setFilter(id,["!",["in",["get","feed"],["literal",[...hidden]]]])};
     label.append(box," "+feed);return label;
   }));
   $("failed").textContent=failed.length?"Couldn’t read: "+failed.join("; "):"";
@@ -177,12 +177,37 @@ function stopPoints(stops,served){
   });
 }
 
+// gravel bed, ties and two rails (1.435 m gauge) along each metro alignment
+function track(lines){
+  const out=[],done=new Set;
+  for(const l of lines){
+    const line=l.geometry.coordinates;
+    if(l.properties.type!=="1"||line.length<2)continue;
+    const key=[String(line[0]),String(line[line.length-1])].sort().join(); // both directions share one track
+    if(done.has(key))continue;done.add(key);
+    const cum=[0];for(let i=1;i<line.length;i++)cum.push(cum[i-1]+metres(line[i-1],line[i]));
+    const feed=l.properties.feed;
+    for(let d=0,n=0;d<cum[cum.length-1];d+=1.5,n++){
+      const p=at(line,cum,d),q=at(line,cum,d+1.5),h=metres(p,q);
+      if(!h)continue;
+      const u=[(q[0]-p[0])*105600/h,(q[1]-p[1])*111000/h];
+      out.push(box(p,u,.3,2.6,.2,.45,{feed,color:"#6b4f3a"}));
+      if(n%4)continue; // bed and rails in 6 m pieces
+      const e=at(line,cum,d+6),g=metres(p,e)||1,v=[(e[0]-p[0])*105600/g,(e[1]-p[1])*111000/g],c=[(p[0]+e[0])/2,(p[1]+e[1])/2];
+      out.push(box(c,v,g+.1,3.6,0,.2,{feed,color:"#a9a49b"}));
+      for(const side of [-.75,.75])out.push(box([c[0]-v[1]*side/105600,c[1]+v[0]*side/111000],v,g+.05,.15,.45,.75,{feed,color:"#55606a"}));
+    }
+  }
+  return out;
+}
+
 function draw(lines,stops){
   if(!map.getSource("lines")){
     map.addLayer({id:"bld",type:"fill-extrusion",source:"openmaptiles","source-layer":"building",minzoom:13,paint:{"fill-extrusion-color":"#d5d9d8","fill-extrusion-height":["coalesce",["get","render_height"],6],"fill-extrusion-opacity":.75}});
-    for(const id of ["lines","stops","cars"])map.addSource(id,{type:"geojson",data:fc([])});
+    for(const id of ["lines","stops","track","cars"])map.addSource(id,{type:"geojson",data:fc([])});
     map.addLayer({id:"lines",type:"line",source:"lines",paint:{"line-color":["get","color"],"line-width":["match",["get","type"],"1",6,2]}});
     map.addLayer({id:"stops",type:"circle",source:"stops",minzoom:14,layout:{"circle-sort-key":["case",["get","major"],1,0]},paint:{"circle-radius":4,"circle-color":["case",["get","major"],"#fff",["get","color"]],"circle-stroke-color":["case",["get","major"],"#000","#fff"],"circle-stroke-width":1.5}});
+    map.addLayer({id:"track",type:"fill-extrusion",source:"track",minzoom:15.5,paint:{"fill-extrusion-color":["get","color"],"fill-extrusion-base":["get","base"],"fill-extrusion-height":["get","top"]}});
     map.addLayer({id:"cars",type:"fill-extrusion",source:"cars",paint:{"fill-extrusion-color":["get","color"],"fill-extrusion-base":["get","base"],"fill-extrusion-height":["get","top"]}});
     const tip=new maplibregl.Popup({closeButton:false,closeOnClick:false,offset:12});
     map.on("mousemove","cars",e=>{map.getCanvas().style.cursor="pointer";tip.setLngLat(e.lngLat).setText(e.features[0].properties.name).addTo(map)});
@@ -191,6 +216,7 @@ function draw(lines,stops){
     setInterval(tick,250);
   }
   map.getSource("lines").setData(fc(lines));
+  map.getSource("track").setData(fc(track(lines)));
   map.getSource("stops").setData(fc(stops));
 }
 
